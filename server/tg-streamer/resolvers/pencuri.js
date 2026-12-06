@@ -24,12 +24,13 @@ import {
   validateDeliveredDocument,
 } from './base.js';
 
-// Singleton HTTPS Agent with bounded keepalive pooling for zero memory leaks (#252)
+// Singleton HTTPS Agent with bounded keepalive pooling (IPv4-only to avoid Docker IPv6 hangs)
 const pencuriHttpsAgent = new https.Agent({
   keepAlive: true,
   keepAliveMsecs: 15000,
   maxSockets: 10,
   maxFreeSockets: 5,
+  family: 4,
   timeout: 30000,
 });
 
@@ -155,6 +156,7 @@ export async function fetchPencariLinkDetails(linkUrl) {
 
 // Complete Mini App delivery flow: RequestMainWebView -> telegram_login -> save_write_access -> sendtgfile
 export async function triggerMiniAppDelivery(client, { deliveryBot, shortCode, miniAppBot, startParam, checkAborted }) {
+  let currentStep = 'init';
   try {
     const finalMiniAppBot = miniAppBot || deliveryBot || 'guestmodebot';
     const finalStartParam = startParam || `${shortCode}-8665550029`;
@@ -162,6 +164,7 @@ export async function triggerMiniAppDelivery(client, { deliveryBot, shortCode, m
     console.log(`[PENCURI MINI-APP] Preparing Mini App delivery via @${finalMiniAppBot} (param: "${finalStartParam}")...`);
 
     // Ensure bot is unblocked (do NOT send /start as that triggers FSub replies)
+    currentStep = 'unblock/getInputEntity';
     try {
       await client.invoke(new Api.contacts.Unblock({ id: finalMiniAppBot }));
     } catch (_) {}
@@ -169,6 +172,7 @@ export async function triggerMiniAppDelivery(client, { deliveryBot, shortCode, m
     const botEntity = await client.getInputEntity(finalMiniAppBot);
 
     // 1. Invoke RequestMainWebView to obtain tgWebAppData
+    currentStep = 'RequestMainWebView';
     const webViewRes = await client.invoke(new Api.messages.RequestMainWebView({
       peer: new Api.InputPeerSelf(),
       bot: botEntity,
@@ -223,6 +227,7 @@ export async function triggerMiniAppDelivery(client, { deliveryBot, shortCode, m
     if (checkAborted && checkAborted()) return false;
 
     // 3. Perform telegram_login
+    currentStep = 'telegram_login';
     const loginFd = new URLSearchParams({
       action: 'telegram_login',
       initData: tgWebAppData,
@@ -301,6 +306,7 @@ export async function triggerMiniAppDelivery(client, { deliveryBot, shortCode, m
     if (checkAborted && checkAborted()) return false;
 
     // 6. Trigger sendtgfile
+    currentStep = 'sendtgfile';
     const sendFd = new URLSearchParams({
       action: 'sendtgfile',
       requestfile: shortCode,
@@ -317,16 +323,17 @@ export async function triggerMiniAppDelivery(client, { deliveryBot, shortCode, m
           'Referer': linkFullUrl,
           'Cookie': cookies,
         },
-        timeout: 15000,
+        timeout: 25000,
       }),
-      `triggerMiniAppDelivery sendtgfile`
+      `triggerMiniAppDelivery sendtgfile`,
+      1
     );
 
     const sendData = sendRes.data;
     console.log(`[PENCURI MINI-APP] sendtgfile response:`, JSON.stringify(sendData));
     return Boolean(sendData && sendData.success);
   } catch (err) {
-    console.error(`[PENCURI MINI-APP] Delivery error:`, err.message);
+    console.error(`[PENCURI MINI-APP] Delivery error at step "${currentStep}":`, err.message);
     return false;
   }
 }
