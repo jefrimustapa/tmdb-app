@@ -123,8 +123,9 @@ export async function fetchPencariLinkDetails(linkUrl) {
     const html = res.data || '';
 
     // Extract bot username and start param (e.g. https://t.me/UnOfficialsBot?start=WLLs8k-8665550029-0)
-    const botLinkMatch = html.match(/https:\/\/t\.me\/([a-zA-Z0-9_]+)\?start=([a-zA-Z0-9_-]+)/i) ||
-                         html.match(/https:\/\/t\.me\/([a-zA-Z0-9_]+)\?startapp=([a-zA-Z0-9_-]+)/i);
+    const startMatch = html.match(/https:\/\/t\.me\/([a-zA-Z0-9_]+)\?start=([a-zA-Z0-9_-]+)/i);
+    const startAppMatch = html.match(/https:\/\/t\.me\/([a-zA-Z0-9_]+)\?startapp=([a-zA-Z0-9_-]+)/i);
+    const botLinkMatch = startMatch || startAppMatch;
 
     const nonceMatch = html.match(/wp_nonce["']?\s*:\s*["']([^"']+)["']/i) ||
                        html.match(/formData\.append\('wp_nonce',\s*["']([^"']+)["']\)/i);
@@ -135,6 +136,7 @@ export async function fetchPencariLinkDetails(linkUrl) {
     return {
       botUsername: botLinkMatch ? botLinkMatch[1] : (isMiniApp ? 'guestmodebot' : 'UnOfficialsBot'),
       startParam: botLinkMatch ? botLinkMatch[2] : null,
+      startAppParam: startAppMatch ? startAppMatch[2] : null,
       nonce: nonceMatch ? nonceMatch[1] : null,
       botId: botIdMatch ? botIdMatch[1] : '8788369318',
       isMiniApp,
@@ -480,47 +482,53 @@ export class PencuriResolver extends BaseResolver {
         continue;
       }
 
-      const deliveryBot = linkDetails?.botUsername || (linkDetails?.isMiniApp ? 'guestmodebot' : 'UnOfficialsBot');
-      const startParam = linkDetails?.startParam || `${file.short_code}-${linkDetails?.botId || '8665550029'}-0`;
+      const deliveryBot = linkDetails?.botUsername || 'UnOfficialsBot';
+      const fallbackStartParam = linkDetails?.startParam || (file.short_code ? `${file.short_code}-${linkDetails?.botId || '8665550029'}-0` : null);
+      const miniAppStartParam = linkDetails?.startAppParam || `${file.short_code}-${linkDetails?.botId || '8665550029'}`;
 
       // Pre-capture baseline message IDs concurrently across delivery bots (#252)
-      // When candidate uses Mini App / AJAX delivery, scope polling directly to the delivery bot
-      const checkBots = linkDetails?.isMiniApp
-        ? Array.from(new Set([deliveryBot, 'guestmodebot'].filter(Boolean)))
-        : Array.from(new Set([deliveryBot, 'guestmodebot', 'UnOfficialsBot', targetBot].filter(Boolean)));
+      const allCandidateBots = Array.from(new Set(['GuestModebot', 'guestmodebot', deliveryBot, 'UnOfficialsBot', targetBot].filter(Boolean)));
 
       const baselineMsgIds = {};
       const baselineResults = await Promise.allSettled(
-        checkBots.map(b => this.client.getMessages(b, { limit: 1 }))
+        allCandidateBots.map(b => this.client.getMessages(b, { limit: 1 }))
       );
-      checkBots.forEach((b, idx) => {
+      allCandidateBots.forEach((b, idx) => {
         const res = baselineResults[idx];
         baselineMsgIds[b] = (res.status === 'fulfilled' && res.value?.[0]?.id) || 0;
       });
 
       let miniAppTriggered = false;
+      let checkBots = ['GuestModebot', 'guestmodebot'];
 
-      // If link uses direct Mini App delivery, trigger it directly without hitting UnOfficialsBot FSub (#253)
-      if (linkDetails?.isMiniApp) {
-        console.log(`[PENCURI RESOLVE] Candidate "${file.short_code}" uses Mini App / AJAX delivery. Triggering direct delivery via @${deliveryBot}...`);
+      if (checkAborted()) break;
+
+      // Primary path: trigger @GuestModebot Mini App delivery directly to skip @UnOfficialsBot FSub gates
+      console.log(`[PENCURI RESOLVE] Candidate "${file.short_code}" triggering direct Mini App delivery via @GuestModebot (param: "${miniAppStartParam}")...`);
+      const miniAppOk = await triggerMiniAppDelivery(this.client, {
+        deliveryBot: 'GuestModebot',
+        shortCode: file.short_code,
+        miniAppBot: 'GuestModebot',
+        startParam: miniAppStartParam,
+        checkAborted,
+      });
+
+      if (checkAborted()) break;
+
+      if (miniAppOk) {
         miniAppTriggered = true;
-        await triggerMiniAppDelivery(this.client, {
-          deliveryBot,
-          shortCode: file.short_code,
-          miniAppBot: deliveryBot,
-          startParam: `${file.short_code}-8665550029`,
-          checkAborted,
-        });
-      } else {
-        console.log(`[PENCURI RESOLVE] Requesting delivery via @${deliveryBot} (start: "${startParam}")...`);
+        checkBots = ['GuestModebot', 'guestmodebot'];
+      } else if (fallbackStartParam) {
+        checkBots = allCandidateBots;
+        console.log(`[PENCURI RESOLVE] Direct @GuestModebot Mini App failed for "${file.short_code}". Falling back to /start via @${deliveryBot} (start: "${fallbackStartParam}")...`);
         try {
-          await this.client.sendMessage(deliveryBot, { message: `/start ${startParam}` });
+          await this.client.sendMessage(deliveryBot, { message: `/start ${fallbackStartParam}` });
         } catch (sendErr) {
           if (sendErr.errorMessage === 'YOU_BLOCKED_USER' || (sendErr.message && sendErr.message.includes('YOU_BLOCKED_USER'))) {
             console.warn(`[PENCURI RESOLVE] Bot @${deliveryBot} is blocked. Auto-unblocking...`);
             try {
               await this.client.invoke(new Api.contacts.Unblock({ id: deliveryBot }));
-              await this.client.sendMessage(deliveryBot, { message: `/start ${startParam}` });
+              await this.client.sendMessage(deliveryBot, { message: `/start ${fallbackStartParam}` });
             } catch (unblockErr) {
               console.error(`[PENCURI RESOLVE] Failed to unblock @${deliveryBot}:`, unblockErr.message);
             }
@@ -528,6 +536,9 @@ export class PencuriResolver extends BaseResolver {
             console.error(`[PENCURI RESOLVE] Error sending to @${deliveryBot}:`, sendErr.message);
           }
         }
+      } else {
+        console.warn(`[PENCURI RESOLVE] Direct @GuestModebot Mini App failed and no startParam exists for "${file.short_code}". Skipping candidate.`);
+        continue;
       }
 
       // Poll for document delivery or Mini App button concurrently (#252)
@@ -610,7 +621,7 @@ export class PencuriResolver extends BaseResolver {
                     if (btn.url && (btn.url.includes('startapp=') || btn.url.includes('/link/'))) {
                       const matchApp = btn.url.match(/t\.me\/([a-zA-Z0-9_]+)\?startapp=([a-zA-Z0-9_-]+)/i);
                       const targetMiniAppBot = matchApp ? matchApp[1] : deliveryBot;
-                      const targetStartParam = matchApp ? matchApp[2] : startParam;
+                      const targetStartParam = matchApp ? matchApp[2] : (fallbackStartParam || miniAppStartParam);
                       if (!checkBots.includes(targetMiniAppBot)) {
                         checkBots.push(targetMiniAppBot);
                         baselineMsgIds[targetMiniAppBot] = im.id;

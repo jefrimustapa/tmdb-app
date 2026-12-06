@@ -3947,7 +3947,7 @@ app.get(['/settings', '/setting', '/tg/settings', '/tg/setting', '/msm/settings'
       const container = document.getElementById('quickPresets');
       if (!container) return;
       container.innerHTML = '';
-      const list = resolver === 'pencuri' ? ['Pencuri_Movie_Bot', 'UnOfficialsBot'] : ['msm34bot', 'msm32bot'];
+      const list = resolver === 'pencuri' ? ['GuestModebot', 'Pencuri_Movie_Bot', 'UnOfficialsBot'] : ['msm34bot', 'msm32bot'];
       list.forEach((bot, idx) => {
         if (idx > 0) {
           const sep = document.createElement('span');
@@ -4813,6 +4813,7 @@ async function refreshDocumentFileReference(client, targetDoc) {
         });
       }
       candidateBots.add('UnOfficialsBot');
+      candidateBots.add('GuestModebot');
       candidateBots.add('guestmodebot');
       candidateBots.add('Pencuri_Movie_Bot');
       candidateBots.add('msm34bot');
