@@ -70,7 +70,7 @@ export function normalizeTitle(str) {
   return (str || '')
     .toLowerCase()
     .replace(/['’‘`]/g, '')
-    .replace(/[^\w\s]/gi, ' ')
+    .replace(/[^\w\s]|_/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -109,17 +109,18 @@ export function extractSequelInfo(str) {
 // Helper: Extract 4-digit release year from a string, protecting numbers that are part of title tokens
 export function extractYear(str, titleTokens = []) {
   if (!str) return null;
+  const s = String(str).replace(/_/g, ' ');
   const titleTokenSet = new Set((titleTokens || []).map(t => String(t).toLowerCase()));
 
   // 1. Prefer year in parentheses or brackets: "(2026)", "[2026]"
-  const parenMatch = str.match(/[\(\[]\s*((?:19|20)\d\d)\s*[\)\]]/);
+  const parenMatch = s.match(/[\(\[]\s*((?:19|20)\d\d)\s*[\)\]]/);
   if (parenMatch) {
     const yr = parseInt(parenMatch[1], 10);
     if (!titleTokenSet.has(String(yr))) return yr;
   }
 
   // 2. Year formatted as isolated dot/space/dash delimited release year: ".2026.", " 2026 ", "- 2026 -"
-  const allYears = Array.from(str.matchAll(/\b((?:19[7-9]\d|20[0-3]\d))\b/g))
+  const allYears = Array.from(s.matchAll(/\b((?:19[7-9]\d|20[0-3]\d))\b/g))
     .map(m => parseInt(m[1], 10))
     .filter(yr => !titleTokenSet.has(String(yr)));
   if (allYears.length > 0) {
@@ -127,7 +128,7 @@ export function extractYear(str, titleTokens = []) {
   }
 
   // 3. Fallback: any 4-digit year not matching title tokens
-  const fallbackMatch = str.match(/\b((?:19\d\d|20[0-3]\d))\b/);
+  const fallbackMatch = s.match(/\b((?:19\d\d|20[0-3]\d))\b/);
   if (fallbackMatch) {
     const yr = parseInt(fallbackMatch[1], 10);
     if (!titleTokenSet.has(String(yr))) return yr;
@@ -169,7 +170,7 @@ export function isJunkMedia(text, contextTitle = '', altContextTitle = '') {
   if (!text) return false;
   if (UNPLAYABLE_ARCHIVE_REGEX.test(text)) return true;
 
-  const match = text.match(JUNK_MEDIA_REGEX);
+  const match = String(text).replace(/_/g, ' ').match(JUNK_MEDIA_REGEX);
   if (!match) return false;
 
   // Context-aware protection: if the matched term is part of the legitimate movie/show title, do not disqualify
@@ -355,7 +356,7 @@ export function cleanBotEchoHeader(msgText) {
 // Helper: Extract structured episode information from text (supports single, combined, and range episodes)
 export function extractEpisodeInfo(text) {
   if (!text) return null;
-  const s = String(text);
+  const s = String(text).replace(/_/g, ' ');
   const resolutions = [360, 480, 540, 576, 720, 1080, 2160];
 
   // 1. Combined episode formats:
@@ -422,7 +423,7 @@ export function extractEpisodeInfo(text) {
 // Helper: Extract structured season information from text
 export function extractSeasonInfo(text) {
   if (!text) return null;
-  const s = String(text);
+  const s = String(text).replace(/_/g, ' ');
 
   // Standard season patterns: S01E01, S01, S1, Season 2, Musim 2, Season 10
   const seasonMatch = s.match(/\b(?:s|season|musim)\s*0*(\d{1,2})(?=[e\s\.\_\-\]]|$|\b)/i);
@@ -645,8 +646,10 @@ export function scoreCandidateWithReason(candidate, context = {}) {
     }
   } else {
     // Movie validation
-    const isTvCandidate = /\b(s\d{1,2}e\d{1,2}|s\d{1,2}\s*ep?\s*\d{1,2}|season\s*\d+|musim\s*\d+|episode\s*\d+|episod\s*\d+|ep\s*\d+|\.end\.)\b/i.test(candText) ||
-                          (cleanMsgText && /\b(s\d{1,2}e\d{1,2}|s\d{1,2}\s*ep?\s*\d{1,2}|season\s*\d+|musim\s*\d+|episode\s*\d+|episod\s*\d+|ep\s*\d+|\.end\.)\b/i.test(cleanMsgText));
+    const candTextForTvCheck = candText.replace(/_/g, ' ');
+    const cleanMsgTextForTvCheck = cleanMsgText ? cleanMsgText.replace(/_/g, ' ') : '';
+    const isTvCandidate = /\b(s\d{1,2}e\d{1,2}|s\d{1,2}\s*ep?\s*\d{1,2}|season\s*\d+|musim\s*\d+|episode\s*\d+|episod\s*\d+|ep\s*\d+|\.end\.)\b/i.test(candTextForTvCheck) ||
+                          (cleanMsgTextForTvCheck && /\b(s\d{1,2}e\d{1,2}|s\d{1,2}\s*ep?\s*\d{1,2}|season\s*\d+|musim\s*\d+|episode\s*\d+|episod\s*\d+|ep\s*\d+|\.end\.)\b/i.test(cleanMsgTextForTvCheck));
     if (isTvCandidate) {
       return { score: -999, reason: 'TV series/episode indicator found in movie candidate' };
     }
