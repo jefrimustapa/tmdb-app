@@ -12,6 +12,9 @@ import {
   cleanSearchTitle,
   isBareButton,
   normalizeTitle,
+  calculateTitleCoverage,
+  extractSignificantTokens,
+  extractYear,
   scoreCandidateWithReason,
   validateDeliveredDocument,
   scoreCandidateButton,
@@ -3222,6 +3225,92 @@ await itAsync('fetchPencariLinkDetails aborts immediately without retries on non
   } finally {
     pencuriHttp.get = origGet;
   }
+});
+
+console.log('\nUnderscore-Separated Filename Matching (HOM-777 / HOM-776)');
+
+it('normalizes underscore-separated filenames to spaces without keeping underscores (HOM-777)', () => {
+  const fn = 'The_King_of_Pigs_S01E02_Episode_2_1080p_AMZN_WEB_DL_DDP2_0_HEVC.mkv';
+  const norm = normalizeTitle(fn);
+  assert.strictEqual(norm.includes('_'), false, `normalizeTitle must not contain underscores, got: "${norm}"`);
+  assert.strictEqual(norm, 'the king of pigs s01e02 episode 2 1080p amzn web dl ddp2 0 hevc mkv');
+  assert.strictEqual(normalizeTitle(''), '');
+  assert.strictEqual(normalizeTitle('___'), '');
+  assert.strictEqual(normalizeTitle('_The_King_of_Pigs_'), 'the king of pigs');
+});
+
+it('extracts season and episode directly from underscore-delimited tags (HOM-777)', () => {
+  const fullFn = 'The_King_of_Pigs_S01E02_Episode_2_1080p_AMZN_WEB_DL_DDP2_0_HEVC.mkv';
+  assert.strictEqual(extractSeasonInfo(fullFn), 1);
+  assert.strictEqual(extractSeasonInfo('_S01E02_'), 1);
+  assert.strictEqual(extractSeasonInfo('Show_Season_2_Ep_03_720p.mkv'), 2);
+  assert.strictEqual(extractSeasonInfo('Show_Season_II_720p.mkv'), 2);
+  assert.strictEqual(extractEpisodeInfo('The_King_of_Pigs_S01E02_720p.mkv')?.episode, 2);
+  assert.strictEqual(extractEpisodeInfo('_S01E02_')?.episode, 2);
+  assert.strictEqual(extractEpisodeInfo('Show_EP03_and_04_720p.mkv')?.isRange, true);
+  assert.strictEqual(extractEpisodeInfo('Show_EP03_and_04_720p.mkv')?.start, 3);
+  assert.strictEqual(extractEpisodeInfo('Show_EP03_and_04_720p.mkv')?.end, 4);
+  assert.strictEqual(extractEpisodeInfo('Show_EP03_04_720p.mkv')?.episode, 3);
+  assert.strictEqual(extractEpisodeInfo('Show_S01E03-E04_1080p.mkv')?.isRange, true);
+  assert.strictEqual(extractEpisodeInfo('___'), null);
+  assert.strictEqual(extractSeasonInfo('___'), null);
+});
+
+it('calculates 100% title coverage and accepts delivered underscore TV document (HOM-777)', () => {
+  const fn = 'The_King_of_Pigs_S01E02_Episode_2_1080p_AMZN_WEB_DL_DDP2_0_HEVC.mkv';
+  const tokens = extractSignificantTokens('The King of Pigs');
+  assert.deepStrictEqual(tokens, ['king', 'pigs']);
+  assert.strictEqual(calculateTitleCoverage(tokens, fn), 1.0);
+
+  const res = validateDeliveredDocument(
+    { filename: fn, caption: '', sizeBytes: 1500 * 1024 * 1024 },
+    { isTv: true, title: 'The King of Pigs', sNum: 1, eNum: 2, targetQuality: 1080 }
+  );
+  assert.strictEqual(res.ok, true, `Expected accepted document, got: ${JSON.stringify(res)}`);
+  assert.ok(res.score > 0, `Expected positive score, got ${res.score}`);
+});
+
+it('rejects negative and BVA underscore cases (wrong episode, wrong season, unrelated title, junk, movie TV tag) (HOM-777)', () => {
+  const ctx = { isTv: true, title: 'The King of Pigs', sNum: 1, eNum: 2, targetQuality: 1080 };
+
+  const wrongEp = validateDeliveredDocument(
+    { filename: 'The_King_of_Pigs_S01E03_1080p_WEB_DL.mkv', sizeBytes: 1200 * 1024 * 1024 },
+    ctx
+  );
+  assert.strictEqual(wrongEp.ok, false);
+  assert.strictEqual(wrongEp.score, -999);
+
+  const wrongSeason = validateDeliveredDocument(
+    { filename: 'The_King_of_Pigs_S02E02_1080p_WEB_DL.mkv', sizeBytes: 1200 * 1024 * 1024 },
+    ctx
+  );
+  assert.strictEqual(wrongSeason.ok, false);
+  assert.strictEqual(wrongSeason.score, -999);
+
+  const unrelated = validateDeliveredDocument(
+    { filename: 'Another_Show_S01E02_1080p_WEB_DL.mkv', sizeBytes: 1200 * 1024 * 1024 },
+    ctx
+  );
+  assert.strictEqual(unrelated.ok, false);
+  assert.strictEqual(unrelated.score, -999);
+
+  const junk = validateDeliveredDocument(
+    { filename: 'The_King_of_Pigs_Trailer_1080p.mkv', sizeBytes: 500 * 1024 * 1024 },
+    { isTv: false, title: 'The King of Pigs' }
+  );
+  assert.strictEqual(junk.ok, false);
+  assert.strictEqual(junk.score, -999);
+
+  const movieWithTvTag = validateDeliveredDocument(
+    { filename: 'The_King_of_Pigs_S01E02_1080p_WEB_DL.mkv', sizeBytes: 1200 * 1024 * 1024 },
+    { isTv: false, title: 'The King of Pigs' }
+  );
+  assert.strictEqual(movieWithTvTag.ok, false);
+  assert.strictEqual(movieWithTvTag.score, -999);
+
+  assert.strictEqual(isJunkMedia('The_King_of_Pigs_Trailer_1080p.mkv', 'The King of Pigs'), true);
+  assert.strictEqual(extractYear('Show_2024_S01E01_720p.mkv'), 2024);
+  assert.strictEqual(extractYear('The_King_of_Pigs_S01E02_1080p.mkv'), null);
 });
 
 // Clean up temporary test files (pending debounced saves are flushed first by waiting them out)
