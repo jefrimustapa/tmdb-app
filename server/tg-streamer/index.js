@@ -22,6 +22,14 @@ import os from 'os';
 import { spawn, execSync } from 'child_process';
 import { db } from './db.js';
 import { createGeoBlockMiddleware, isMalaysiaIp, isPrivateIp, checkGeoAccess } from './geoblock.js';
+import {
+  parseBlockFetchTimeoutMs,
+  isBlockFetchTimeoutError,
+  invokeBlockWithTimeout,
+  sleepWithSignal,
+  evictClientExportedSender,
+  getSharedSenderCoordinator,
+} from './blockFetch.js';
 
 export function isTransientTelegramError(err) {
   if (!err) return false;
@@ -57,6 +65,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 dotenv.config({ path: path.join(__dirname, '.env') });
+
+const BLOCK_FETCH_TIMEOUT_MS = parseBlockFetchTimeoutMs(process.env.BLOCK_FETCH_TIMEOUT_MS);
 
 // Remove LD_PRELOAD from child environment so spawned 32-bit router binaries (nvram, sh) do not fail ELF class checks
 delete process.env.LD_PRELOAD;
@@ -5024,9 +5034,11 @@ async function streamTelegramPipelined(client, targetDoc, startByte, endByte, re
     `sent ${blocksSent} blocks, first block ${firstBlockMs === null ? 'n/a' : firstBlockMs + 'ms'}, ` +
     `concurrency ${CONCURRENCY}${probeCapped ? ` (probe-capped from ${requestedConcurrency})` : ''}, lived ${Date.now() - pipeStartedAt}ms`;
 
+  const pipelineAbort = new AbortController();
   const abortPipeline = () => {
     if (!endReason) endReason = 'superseded';
     aborted = true;
+    pipelineAbort.abort();
     inFlight.clear();
   };
 
@@ -5097,31 +5109,9 @@ async function streamTelegramPipelined(client, targetDoc, startByte, endByte, re
 
   try {
     let dcId = targetDoc.dcId || 4;
-    let sender = null; // Lazily acquired on first network fetch; cached blocks return in 0ms!
-    let senderAcquisitionPromise = null;
-
-    async function getOrAcquireSender(targetDc, forceReconnect = false) {
-      if (aborted) return null;
-      if (!forceReconnect && sender && sender.isConnected() && sender.dcId === targetDc) {
-        return sender;
-      }
-      if (!senderAcquisitionPromise) {
-        senderAcquisitionPromise = (async () => {
-          try {
-            if (forceReconnect && sender) {
-              try { await sender.disconnect().catch(() => {}); } catch {}
-              sender = null;
-            }
-            const s = await client.getSender(targetDc);
-            sender = s;
-            return s;
-          } finally {
-            senderAcquisitionPromise = null;
-          }
-        })();
-      }
-      return await senderAcquisitionPromise;
-    }
+    const getOrAcquireSender = (targetDc, forceReconnect = false, failedEpoch = null) =>
+      getSharedSenderCoordinator(client, targetDc, { acquireTimeoutMs: BLOCK_FETCH_TIMEOUT_MS })
+        .getOrAcquireSender(targetDc, forceReconnect, failedEpoch, pipelineAbort.signal);
 
   const fileRef = Buffer.isBuffer(targetDoc.fileReference)
     ? targetDoc.fileReference
@@ -5136,7 +5126,22 @@ async function streamTelegramPipelined(client, targetDoc, startByte, endByte, re
 
   console.log(`[PIPELINE START] [${clientIdentity.name} (${clientIdentity.ip})] blocks ${startBlock}..${endBlock} (${endBlock - startBlock + 1} blocks), concurrency: ${CONCURRENCY}, chunkSize: ${CHUNK_SIZE / 1024}KB${probeCapped ? `, probe-capped from ${requestedConcurrency}` : ''}`);
 
-  async function fetchBlock(blockIdx) {
+  async function invokeBlock(currentSender, currentEpoch, blockIdx, currentDc, reqObj) {
+    try {
+      return await invokeBlockWithTimeout(
+        () => client.invokeWithSender(reqObj, currentSender),
+        BLOCK_FETCH_TIMEOUT_MS,
+        { blockIdx, dcId: currentDc, signal: pipelineAbort.signal }
+      );
+    } catch (err) {
+      if (err && typeof err === 'object' && Object.isExtensible(err) && err.failedEpoch === undefined) {
+        err.failedEpoch = currentEpoch;
+      }
+      throw err;
+    }
+  }
+
+  async function fetchBlock(blockIdx, { forceReconnect = false, failedEpoch = null, failedDc = null } = {}) {
     if (aborted) return null;
 
     const docIdStr = targetDoc.id.toString();
@@ -5159,12 +5164,18 @@ async function streamTelegramPipelined(client, targetDoc, startByte, endByte, re
     const totalDocBlocks = Math.ceil(Number(targetDoc.size) / CHUNK_SIZE);
     const isPinnedBlock = blockIdx <= 3 || blockIdx >= totalDocBlocks - 4;
 
+    // Never apply a previous DC's failedEpoch/forceReconnect after FILE_MIGRATE_ changed dcId.
+    const sameDcRetry = failedDc === null || failedDc === dcId;
+    const initialForce = sameDcRetry ? forceReconnect : false;
+    const initialFailedEpoch = sameDcRetry ? failedEpoch : null;
+
+    let activeHandle = null;
     try {
       if (aborted) return null;
-      sender = await getOrAcquireSender(dcId);
-      if (aborted || !sender) return null;
-      const result = await client.invokeWithSender(request, sender);
-      if (aborted) return null;
+      activeHandle = await getOrAcquireSender(dcId, initialForce, initialFailedEpoch);
+      if (aborted || !activeHandle) return null;
+      const result = await invokeBlock(activeHandle.sender, activeHandle.epoch, blockIdx, dcId, request);
+      if (aborted || !result) return null;
       const bytes = result.bytes;
       if (bytes && bytes.length > 0) {
         if (!speedTest) setCachedBlock(docIdStr, blockIdx, bytes, isPinnedBlock);
@@ -5172,6 +5183,10 @@ async function streamTelegramPipelined(client, targetDoc, startByte, endByte, re
       return bytes;
     } catch (err) {
       if (aborted) return null;
+      if (isBlockFetchTimeoutError(err)) {
+        throw err;
+      }
+      const errEpoch = err?.failedEpoch ?? activeHandle?.epoch ?? null;
       const msg = `${err.errorMessage || ''} ${err.message || ''}`;
       const dcMatch = msg.match(/(?:FILE_MIGRATE_|stored in DC\s*)(\d+)/i);
       const newDc = err.newDc || err.dc || (dcMatch ? parseInt(dcMatch[1], 10) : null);
@@ -5180,10 +5195,12 @@ async function streamTelegramPipelined(client, targetDoc, startByte, endByte, re
         dcId = newDc;
         targetDoc.dcId = newDc;
         if (aborted) return null;
-        sender = await getOrAcquireSender(newDc, true);
-        if (aborted || !sender) return null;
-        const result = await client.invokeWithSender(request, sender);
-        if (aborted) return null;
+        // Switch to the target DC's shared coordinator without force-disconnecting
+        // an already-healthy sender (prevents 8-way migration reconnect storm).
+        const migratedHandle = await getOrAcquireSender(newDc, false);
+        if (aborted || !migratedHandle) return null;
+        const result = await invokeBlock(migratedHandle.sender, migratedHandle.epoch, blockIdx, newDc, request);
+        if (aborted || !result) return null;
         const bytes = result.bytes;
         if (bytes && bytes.length > 0) {
           if (!speedTest) setCachedBlock(docIdStr, blockIdx, bytes, isPinnedBlock);
@@ -5207,39 +5224,56 @@ async function streamTelegramPipelined(client, targetDoc, startByte, endByte, re
           console.warn(`[STREAM RECONNECT] DH nonce verification glitch on DC ${dcId}. Purging auth key and re-acquiring fresh sender...`);
           try {
             if (typeof client._cleanupExportedSender === 'function') {
-              await client._cleanupExportedSender(dcId);
+              await invokeBlockWithTimeout(
+                () => client._cleanupExportedSender(dcId),
+                Math.min(BLOCK_FETCH_TIMEOUT_MS, 5000),
+                { blockIdx: 'cleanup', dcId, signal: pipelineAbort.signal }
+              );
             }
-          } catch {}
+          } catch {
+            evictClientExportedSender(client, dcId);
+          }
         } else {
           console.warn(`[STREAM RECONNECT] Sender connection on DC ${dcId} invalid (${err.errorMessage || err.message}). Re-initializing...`);
         }
         if (aborted) return null;
 
         let retryDelay = 500;
+        let lastFailedEpoch = errEpoch;
         for (let reconnAttempt = 0; reconnAttempt < 3; reconnAttempt++) {
           if (aborted) return null;
           try {
-            sender = await getOrAcquireSender(dcId, true);
-            if (aborted || !sender) return null;
-            const result = await client.invokeWithSender(request, sender);
-            if (aborted) return null;
+            const reconnHandle = await getOrAcquireSender(dcId, true, lastFailedEpoch);
+            if (aborted || !reconnHandle) return null;
+            const result = await invokeBlock(reconnHandle.sender, reconnHandle.epoch, blockIdx, dcId, request);
+            if (aborted || !result) return null;
             const bytes = result.bytes;
             if (bytes && bytes.length > 0) {
               if (!speedTest) setCachedBlock(docIdStr, blockIdx, bytes, isPinnedBlock);
             }
             return bytes;
           } catch (e2) {
+            if (isBlockFetchTimeoutError(e2)) {
+              throw e2;
+            }
+            lastFailedEpoch = e2?.failedEpoch ?? lastFailedEpoch;
             const e2msg = `${e2.errorMessage || ''} ${e2.message || ''}`;
             if (e2msg.includes('invalid new nonce hash') || e2msg.includes('SecurityError')) {
               try {
                 if (typeof client._cleanupExportedSender === 'function') {
-                  await client._cleanupExportedSender(dcId);
+                  await invokeBlockWithTimeout(
+                    () => client._cleanupExportedSender(dcId),
+                    Math.min(BLOCK_FETCH_TIMEOUT_MS, 5000),
+                    { blockIdx: 'cleanup', dcId, signal: pipelineAbort.signal }
+                  );
                 }
-              } catch {}
+              } catch {
+                evictClientExportedSender(client, dcId);
+              }
             }
             console.warn(`[STREAM RECONNECT] Re-init attempt ${reconnAttempt + 1}/3 failed (${e2.message}). Retrying in ${retryDelay}ms...`);
             if (reconnAttempt < 2) {
-              await new Promise(r => setTimeout(r, retryDelay));
+              await sleepWithSignal(retryDelay, pipelineAbort.signal);
               retryDelay = Math.round(retryDelay * 2);
             }
           }
@@ -5256,10 +5290,10 @@ async function streamTelegramPipelined(client, targetDoc, startByte, endByte, re
           request.location.fileReference = freshRef;
           console.log(`[STREAM RECOVERY] Successfully swapped fresh fileReference. Retrying block ${blockIdx}...`);
           if (aborted) return null;
-          sender = await getOrAcquireSender(dcId);
-          if (aborted || !sender) return null;
-          const result = await client.invokeWithSender(request, sender);
-          if (aborted) return null;
+          const refreshedHandle = await getOrAcquireSender(dcId);
+          if (aborted || !refreshedHandle) return null;
+          const result = await invokeBlock(refreshedHandle.sender, refreshedHandle.epoch, blockIdx, dcId, request);
+          if (aborted || !result) return null;
           const bytes = result.bytes;
           if (bytes && bytes.length > 0) {
             if (!speedTest) setCachedBlock(docIdStr, blockIdx, bytes, isPinnedBlock);
@@ -5273,21 +5307,29 @@ async function streamTelegramPipelined(client, targetDoc, startByte, endByte, re
   }
 
   async function fetchBlockWithRetry(blockIdx, retries = 3) {
+    let nextOpts = {};
     for (let attempt = 0; attempt <= retries; attempt++) {
       if (aborted) return null;
       try {
-        const bytes = await fetchBlock(blockIdx);
+        const bytes = await fetchBlock(blockIdx, nextOpts);
+        nextOpts = {};
         if (bytes) return bytes;
       } catch (err) {
-        sender = null;
         if (attempt === retries || aborted) throw err;
         const msg = `${err.errorMessage || ''} ${err.message || ''}`;
-        if (msg.includes('FILE_REFERENCE')) {
-          console.warn(`[STREAM RETRY] File reference expired. Waiting for refresh on attempt ${attempt + 1}...`);
-          await refreshDocumentFileReference(client, targetDoc);
+        if (isBlockFetchTimeoutError(err)) {
+          const failedDc = err.dcId ?? dcId;
+          console.warn(`[STREAM TIMEOUT] Block ${blockIdx} on DC ${failedDc} timed out after ${BLOCK_FETCH_TIMEOUT_MS}ms (attempt ${attempt + 1}/${retries + 1}). Reconnecting sender and retrying in 500ms...`);
+          nextOpts = { forceReconnect: true, failedEpoch: err.failedEpoch ?? null, failedDc };
+        } else {
+          nextOpts = {};
+          if (msg.includes('FILE_REFERENCE')) {
+            console.warn(`[STREAM RETRY] File reference expired. Waiting for refresh on attempt ${attempt + 1}...`);
+            await refreshDocumentFileReference(client, targetDoc);
+          }
+          console.warn(`[STREAM RETRY] Block ${blockIdx} attempt ${attempt + 1} failed (${err.message}). Retrying in 500ms...`);
         }
-        console.warn(`[STREAM RETRY] Block ${blockIdx} attempt ${attempt + 1} failed (${err.message}). Retrying in 500ms...`);
-        await new Promise(r => setTimeout(r, 500));
+        await sleepWithSignal(500, pipelineAbort.signal);
       }
     }
     return null;

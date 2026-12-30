@@ -24,6 +24,7 @@ High-performance direct stream resolver and Telegram MTProto video proxy for TMD
 - `TG_API_HASH`: Telegram API Hash
 - `TG_SESSION`: Telegram session string (can be authenticated via `/auth`)
 - `PORT`: 7860
+- `BLOCK_FETCH_TIMEOUT_MS`: Per-block Telegram MTProto fetch timeout in ms (default `15000`, clamped to `1000..120000`; invalid values fall back to `15000`). On timeout, `tg-streamer` logs `[STREAM TIMEOUT]`, disconnects the stalled sender once (deduplicated across concurrent blocks), and retries.
 
 ## Stream buffering: concurrency and Overlap Prefetch
 Telegram serves a file in blocks of at most 512 KB, and each block costs one round trip (RTT) to the Telegram DC. Fetching one block at a time gives only about 512 KB / RTT, which is too slow for 1080p/4K. **Concurrency** is the number of blocks requested in parallel (a sliding read-ahead window of N x 512 KB, `fillPipeline` in `streamTelegramPipelined`); blocks are still sent to the player in order. Defaults per quality tier (`resolvers/base.js`): sd 2, 720p 4, 1080p 6, 4k 8, editable in the dashboard. Probe and tail-metadata reads are capped at 3. The block the player is waiting on counts inside the window, so while it is being written N-1 other blocks are in flight.
