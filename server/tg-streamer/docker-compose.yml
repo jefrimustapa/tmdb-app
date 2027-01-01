@@ -1,4 +1,4 @@
-# TGStrm on Firebat. TLS and the public hostname (tgstrm.julietmike.net) are handled by Nginx Proxy Manager.
+# TGStrm on Firebat. TLS and the public hostname (tgstrm.nbyte.org) are handled by Nginx Proxy Manager.
 services:
   tg-streamer:
     image: ghcr.io/jefrimustapa/tg-streamer:${TGSTRM_TAG:-latest}

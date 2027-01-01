@@ -349,7 +349,7 @@ export const Settings: React.FC = () => {
     } else if (showTelegramUrlDrawer) {
       setTimeout(() => {
         const defaultEl = document.querySelector<HTMLElement>('[data-telegram-url-drawer-item][data-telegram-url-selected="true"]') ||
-                          document.getElementById('drawer-msm-preset-julietmike') ||
+                          document.getElementById('drawer-msm-preset-nbyte') ||
                           document.querySelector<HTMLElement>('[data-telegram-url-drawer-item]');
         if (defaultEl) {
           defaultEl.focus();
@@ -3925,9 +3925,9 @@ export const Settings: React.FC = () => {
                       </p>
                     </div>
 
-                    {/* Preset 1: julietmike.net (Default) */}
+                    {/* Preset 1: nbyte.org (Default) */}
                     <button
-                      id="drawer-msm-preset-julietmike"
+                      id="drawer-msm-preset-nbyte"
                       data-telegram-url-drawer-item="true"
                       data-telegram-url-selected={isJmSelected ? 'true' : 'false'}
                       type="button"
@@ -3948,7 +3948,7 @@ export const Settings: React.FC = () => {
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-2 mb-1">
-                          <span className="font-bold text-sm text-white">julietmike.net</span>
+                          <span className="font-bold text-sm text-white">nbyte.org</span>
                           <span className="text-[10px] text-sky-400 font-mono font-bold bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-400/20">
                             Default (SSL)
                           </span>
@@ -3978,7 +3978,7 @@ export const Settings: React.FC = () => {
                         onKeyDown={(e) => {
                           if (e.key === 'ArrowUp') {
                             e.preventDefault();
-                            const target = document.getElementById('drawer-msm-preset-julietmike');
+                            const target = document.getElementById('drawer-msm-preset-nbyte');
                             target?.focus();
                             target?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
                           } else if (e.key === 'Enter') {

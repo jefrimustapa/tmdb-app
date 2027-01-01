@@ -2348,36 +2348,46 @@ it('getNodeRamCap falls back safely to 256 and respects valid power-of-2 setting
 
 console.log('\n32. Root Route Refactor & Canonical HTTPS Redirection');
 
-it('canonicalizes and redirects legacy julietmike.net:3033 web requests to https://tgstrm.julietmike.net', () => {
+it('canonicalizes and redirects legacy julietmike.net web requests to https://tgstrm.nbyte.org', () => {
   assert.strictEqual(
     getCanonicalRedirectUrl('julietmike.net:3033', '/tg'),
-    'https://tgstrm.julietmike.net/',
-    'Should redirect /tg to root https://tgstrm.julietmike.net/'
+    'https://tgstrm.nbyte.org/',
+    'Should redirect /tg to root https://tgstrm.nbyte.org/'
   );
   assert.strictEqual(
     getCanonicalRedirectUrl('julietmike.net:3033', '/tg/'),
-    'https://tgstrm.julietmike.net/',
-    'Should redirect /tg/ to root https://tgstrm.julietmike.net/'
+    'https://tgstrm.nbyte.org/',
+    'Should redirect /tg/ to root https://tgstrm.nbyte.org/'
   );
   assert.strictEqual(
     getCanonicalRedirectUrl('julietmike.net:3033', '/tg/settings'),
-    'https://tgstrm.julietmike.net/settings',
+    'https://tgstrm.nbyte.org/settings',
     'Should redirect /tg/settings to /settings'
   );
   assert.strictEqual(
     getCanonicalRedirectUrl('julietmike.net:3033', '/tg/streams?q=test'),
-    'https://tgstrm.julietmike.net/streams?q=test',
+    'https://tgstrm.nbyte.org/streams?q=test',
     'Should preserve query params and redirect to /streams'
   );
   assert.strictEqual(
     getCanonicalRedirectUrl('julietmike.net:3033', '/'),
-    'https://tgstrm.julietmike.net/',
+    'https://tgstrm.nbyte.org/',
     'Should redirect / on port 3033 to HTTPS root'
   );
   assert.strictEqual(
     getCanonicalRedirectUrl('julietmike.net', '/tg'),
-    'https://tgstrm.julietmike.net/',
+    'https://tgstrm.nbyte.org/',
     'Should redirect julietmike.net without port'
+  );
+  assert.strictEqual(
+    getCanonicalRedirectUrl('tgstrm.julietmike.net', '/settings'),
+    'https://tgstrm.nbyte.org/settings',
+    'Should redirect legacy tgstrm.julietmike.net to tgstrm.nbyte.org'
+  );
+  assert.strictEqual(
+    getCanonicalRedirectUrl('tgstrm.julietmike.net', '/streams?q=abc'),
+    'https://tgstrm.nbyte.org/streams?q=abc',
+    'Should preserve query params when redirecting tgstrm.julietmike.net'
   );
 });
 
@@ -2398,7 +2408,7 @@ it('bypasses direct video stream, health checks, and API calls from port 3033 re
     'API requests must not be redirected'
   );
   assert.strictEqual(
-    getCanonicalRedirectUrl('tgstrm.julietmike.net', '/settings'),
+    getCanonicalRedirectUrl('tgstrm.nbyte.org', '/settings'),
     null,
     'Canonical domain requests must not be redirected'
   );
