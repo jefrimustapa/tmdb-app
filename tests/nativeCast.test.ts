@@ -29,7 +29,7 @@ function withWindow(win: any, fn: () => void) {
   }
 }
 
-const STREAM = 'https://tgstrm.julietmike.net/stream/abc/movie.mkv?token=1';
+const STREAM = 'https://tgstrm.nbyte.org/stream/abc/movie.mkv?token=1';
 const fullBridge = { startNativeCast: () => {}, nativeCastAvailable: () => true };
 
 runTest('content type is guessed from extension and ignores the query string', () => {

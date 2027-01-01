@@ -1,6 +1,6 @@
 // Single source for the default TGStrm server. Override at build time with VITE_TGSTRM_DEFAULT_URL.
 export const DEFAULT_TGSTRM_URL: string = (
-  (import.meta.env?.VITE_TGSTRM_DEFAULT_URL as string | undefined)?.trim() || 'https://tgstrm.julietmike.net'
+  (import.meta.env?.VITE_TGSTRM_DEFAULT_URL as string | undefined)?.trim() || 'https://tgstrm.nbyte.org'
 ).replace(/\/+$/, '');
 
 export const DEFAULT_TGSTRM_HOST: string = (() => {
@@ -11,20 +11,27 @@ export const DEFAULT_TGSTRM_HOST: string = (() => {
   }
 })();
 
+const LEGACY_TGSTRM_HOSTS = new Set([
+  'tgstrm.julietmike.net',
+  'www.julietmike.net',
+  'julietmike.net',
+]);
+
 /**
- * Detects legacy direct router port 3033 or root domain URLs that must be upgraded to tgstrm.julietmike.net
+ * Detects legacy direct router port 3033, root domain, or tgstrm.julietmike.net URLs
+ * that must be upgraded to tgstrm.nbyte.org
  */
 export function isLegacyTgStrmUrl(url?: string): boolean {
   if (typeof url !== 'string' || !url.trim()) return false;
   const clean = url.trim().toLowerCase();
-  return (
-    clean.includes(':3033') ||
-    clean.includes('www.julietmike.net') ||
-    clean.includes('julietmike.net:3033') ||
-    clean === 'https://julietmike.net' ||
-    clean === 'http://julietmike.net' ||
-    clean === 'julietmike.net'
-  );
+  try {
+    const withScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(clean) ? clean : `https://${clean}`;
+    const parsed = new URL(withScheme);
+    if (parsed.port === '3033') return true;
+    return LEGACY_TGSTRM_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
 }
 
 /**

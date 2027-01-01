@@ -2286,7 +2286,7 @@ export const Settings: React.FC = () => {
           <div className="p-3.5 rounded-xl bg-white/5 border border-white/10 space-y-3">
             <span className="text-xs font-semibold text-white block">Server Presets</span>
             <div className="space-y-2">
-              {/* Preset 1: tgstrm.julietmike.net (Default) */}
+              {/* Preset 1: tgstrm.nbyte.org (Default) */}
               <button
                 type="button"
                 onClick={() => {
@@ -2309,7 +2309,7 @@ export const Settings: React.FC = () => {
               >
                 <div>
                   <div className="flex items-center gap-2 mb-0.5">
-                    <span className="font-bold text-xs text-white">julietmike.net</span>
+                    <span className="font-bold text-xs text-white">nbyte.org</span>
                     <span className="text-[9px] text-sky-400 font-mono font-bold bg-sky-500/10 px-1.5 py-0.5 rounded border border-sky-400/20">
                       Default (SSL)
                     </span>

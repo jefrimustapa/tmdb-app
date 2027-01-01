@@ -80,7 +80,7 @@ export function getPublicStreamHost(req) {
   const reqHost = req.get('host') || '';
   const host = forwardedHost || reqHost;
   if (!host || host.startsWith('tg-streamer') || host.startsWith('localhost') || host.startsWith('127.0.0.1')) {
-    return 'tgstrm.julietmike.net';
+    return 'tgstrm.nbyte.org';
   }
   return host;
 }
@@ -89,13 +89,13 @@ export function getPublicStreamProtocol(req) {
   const forwardedProto = req.headers['x-forwarded-proto'];
   if (forwardedProto) return forwardedProto;
   const host = getPublicStreamHost(req);
-  if (host.includes('julietmike.net')) return 'https';
+  if (host.includes('nbyte.org') || host.includes('julietmike.net')) return 'https';
   return req.protocol || 'https';
 }
 
 export function getCanonicalRedirectUrl(host = '', originalUrl = '/') {
   const h = (host || '').toLowerCase();
-  if (h.includes('julietmike.net:3033') || h === 'julietmike.net') {
+  if (h.includes('julietmike.net:3033') || h === 'julietmike.net' || h === 'tgstrm.julietmike.net') {
     const path = originalUrl.split('?')[0];
     if (path.startsWith('/stream/') || path.startsWith('/tg/health') || path.startsWith('/health') || path.startsWith('/api/') || path.startsWith('/tg/api/') || path.startsWith('/msm/api/')) {
       return null;
@@ -103,12 +103,12 @@ export function getCanonicalRedirectUrl(host = '', originalUrl = '/') {
     const query = originalUrl.includes('?') ? '?' + originalUrl.split('?').slice(1).join('?') : '';
     let cleanPath = path.replace(/^\/(tg|msm)(\/|$)/, '/');
     if (!cleanPath.startsWith('/')) cleanPath = '/' + cleanPath;
-    return `https://tgstrm.julietmike.net${cleanPath}${query}`;
+    return `https://tgstrm.nbyte.org${cleanPath}${query}`;
   }
   return null;
 }
 
-// Canonical HTTPS Redirection: Redirect web/browser traffic from legacy host/port (e.g. julietmike.net:3033) to https://tgstrm.julietmike.net
+// Canonical HTTPS Redirection: Secondary web-path fallback redirecting legacy hosts (e.g. julietmike.net:3033, tgstrm.julietmike.net) to https://tgstrm.nbyte.org
 app.use((req, res, next) => {
   const target = getCanonicalRedirectUrl(req.headers.host, req.originalUrl);
   if (target) {
